@@ -2826,3 +2826,20 @@ body {
     width: 100%;
   }
 }
+
+/* Backup & account migration controls */
+.cloud-sync-backup {
+  margin-top: 16px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border);
+}
+.cloud-sync-backup-title {
+  font-size: 13px;
+  font-weight: 700;
+  margin-bottom: 5px;
+}
+.cloud-sync-backup p {
+  font-size: 12px;
+  color: var(--text-2);
+  margin-bottom: 10px;
+}

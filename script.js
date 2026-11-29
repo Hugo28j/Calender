@@ -177,6 +177,14 @@ function renderCloudSyncUi() {
         <p><strong>Eerste keer:</strong> log eerst in op het toestel waar je huidige agenda al volledig staat. Die agenda wordt dan automatisch de eerste cloudkopie.</p>
       </div>
       <button class="btn-primary cloud-google-btn" onclick="signInCloudWithGoogle()">G&nbsp; Inloggen met Google</button>
+      <div class="cloud-sync-backup">
+        <div class="cloud-sync-backup-title">Oude ASUS-agenda overzetten</div>
+        <p>Download een kopie van de agenda die je nu op dit toestel ziet. Je kunt die daarna op een andere pc importeren.</p>
+        <div class="cloud-sync-actions">
+          <button class="btn-outline" onclick="downloadCalendarBackup()">↓ Back-up downloaden</button>
+          <button class="btn-outline" onclick="chooseCalendarBackup()">↑ Back-up importeren</button>
+        </div>
+      </div>
     `;
     return;
   }
@@ -210,6 +218,108 @@ function renderCloudSyncUi() {
          <button class="btn-primary" onclick="syncCloudNow()">Nu synchroniseren</button>
          <button class="btn-outline" onclick="signOutCloud()">Uitloggen</button>
        </div>`;
+
+  content.innerHTML += `
+    <div class="cloud-sync-backup">
+      <div class="cloud-sync-backup-title">Oude agenda overzetten</div>
+      <p>Download eerst een veilige back-up van je ASUS-agenda. Importeer hem daarna hier als je oude gegevens in een andere browser stonden.</p>
+      <div class="cloud-sync-actions">
+        <button class="btn-outline" onclick="downloadCalendarBackup()">↓ Back-up downloaden</button>
+        <button class="btn-outline" onclick="chooseCalendarBackup()">↑ Back-up importeren</button>
+      </div>
+    </div>`;
+}
+
+// Exporteer de volledige lokale agenda inclusief checklists, scores en verborgen TimeEdit-lessen.
+// Deze back-up bevat geen Google-login, wachtwoorden of Supabase-tokens.
+function downloadCalendarBackup() {
+  const data = JSON.stringify({
+    format: 'studie-agenda-backup',
+    version: 1,
+    exportedAt: new Date().toISOString(),
+    data: appData
+  }, null, 2);
+
+  const file = new Blob([data], { type: 'application/json;charset=utf-8' });
+  const url = URL.createObjectURL(file);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = 'mijn-agenda-backup-' + toInputDate(new Date()) + '.json';
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function chooseCalendarBackup() {
+  document.getElementById('cloud-backup-file')?.click();
+}
+
+async function importCalendarBackup(input) {
+  const file = input?.files?.[0];
+  if (!file) return;
+  input.value = '';
+  if (file.size > 10 * 1024 * 1024) {
+    alert('Dit back-upbestand is te groot.');
+    return;
+  }
+
+  let restored;
+  try {
+    const parsed = JSON.parse(await file.text());
+    if (parsed?.format === 'studie-agenda-backup') {
+      restored = parsed.data;
+    } else {
+      // Compatibel met een oude, rechtstreeks opgeslagen studieAgenda_v2-export.
+      restored = parsed;
+    }
+  } catch (err) {
+    alert('Dit is geen geldig JSON-back-upbestand.');
+    return;
+  }
+
+  if (!restored || typeof restored !== 'object' || Array.isArray(restored)
+      || !Array.isArray(restored.classes)
+      || !Array.isArray(restored.events)
+      || !Array.isArray(restored.availability)
+      || !Array.isArray(restored.weekTasks)
+      || !Array.isArray(restored.hiddenExternalUids)
+      || !restored.confidence || typeof restored.confidence !== 'object') {
+    alert('Dit bestand bevat geen geldige volledige Studieagenda-back-up.');
+    return;
+  }
+
+  const count = restored.events.length + restored.weekTasks.length;
+  const warning = cloudUser
+    ? 'Dit vervangt zowel de huidige agenda op dit toestel ALS de agenda op je ingelogde Google-account. Maak eerst een back-up van eventuele bestaande cloudgegevens.'
+    : 'Dit vervangt de huidige lokale agenda van deze browser. Log nadien met je Google-account in om de gegevens in de cloud op te slaan.';
+
+  if (!confirm('Back-up importeren? (' + count + ' taken/items)\\n\\n' + warning + '\\n\\nDoorgaan?')) return;
+
+  clearTimeout(cloudSaveTimer);
+  cloudApplyingRemote = true;
+  try {
+    appData = JSON.parse(JSON.stringify(restored));
+    normalizeAppDataShape();
+    // Behoud de originele data ook als cloud-sync mislukt.
+    localStorage.setItem('studieAgenda_v2', JSON.stringify(appData));
+    localStorage.setItem('studieAgenda_local_changed_at', new Date().toISOString());
+  } finally {
+    cloudApplyingRemote = false;
+  }
+
+  renderAll();
+
+  if (cloudUser) {
+    cloudInitialSyncDone = true;
+    const saved = await pushCloudData(true);
+    alert(saved
+      ? 'Je oude agenda is naar je Google-account overgezet. Open de kalender op je andere toestel met dezelfde Google-account.'
+      : 'De oude agenda staat lokaal op dit toestel, maar opslaan naar Google is mislukt. Probeer Cloud sync opnieuw en bewaar het back-upbestand.');
+  } else {
+    alert('De oude agenda is op dit toestel hersteld. Log nu bij Cloud sync met je Google-account in.');
+  }
+  renderCloudSyncUi();
 }
 
 function openCloudSyncModal() {
