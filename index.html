@@ -72,6 +72,7 @@
       <div class="topbar-actions">
         <button class="btn-primary" onclick="openEventModal()">+ Nieuw item</button>
         <button class="btn-outline" onclick="enterAvailDrawMode()">🟢 Beschikbaar moment tekenen</button>
+        <button class="btn-outline cloud-sync-btn" id="cloud-sync-btn" onclick="openCloudSyncModal()">☁ Cloud sync</button>
       </div>
     </div>
 
@@ -495,6 +496,23 @@
   </div>
 </div>
 
+<!-- ====== MODAL: CLOUD SYNC ====== -->
+<div id="cloud-sync-modal" class="modal-overlay" style="display:none">
+  <div class="modal modal-sm">
+    <div class="modal-header">
+      <h3>☁ Cloud sync</h3>
+      <button class="modal-close" onclick="closeCloudSyncModal()">×</button>
+    </div>
+    <div class="modal-body">
+      <div id="cloud-sync-status-card" class="cloud-sync-status-card"></div>
+      <div id="cloud-sync-content"></div>
+    </div>
+    <div class="modal-footer">
+      <button class="btn-outline" onclick="closeCloudSyncModal()">Sluiten</button>
+    </div>
+  </div>
+</div>
+
 <!-- ====== MODAL: CLASS ====== -->
 <div id="class-modal" class="modal-overlay" style="display:none">
   <div class="modal modal-xs">
@@ -523,6 +541,7 @@
   </div>
 </div>
 
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.119.2"></script>
 <script src="script.js"></script>
 </body>
 </html>

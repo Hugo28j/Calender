@@ -2735,3 +2735,94 @@ body {
   .stats-bar-hours-wrap .stats-bar-hours,
   .stats-timeedit-total { text-align: left; }
 }
+
+
+/* ============================================================
+   CLOUD SYNC
+   ============================================================ */
+.cloud-sync-btn.cloud-ok {
+  border-color: #A7F3D0;
+  background: #ECFDF5;
+  color: #047857;
+}
+
+.cloud-sync-btn.cloud-error {
+  border-color: #FCA5A5;
+  background: #FEF2F2;
+  color: #B91C1C;
+}
+
+.cloud-sync-status-card {
+  border: 1.5px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 12px 14px;
+  margin-bottom: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.cloud-sync-status-card strong {
+  font-size: 14px;
+}
+
+.cloud-sync-status-card span {
+  font-size: 11px;
+  color: var(--text-2);
+  overflow-wrap: anywhere;
+}
+
+.cloud-sync-status-card.signed-in {
+  background: #ECFDF5;
+  border-color: #A7F3D0;
+}
+
+.cloud-sync-status-card.waiting {
+  background: #FFFBEB;
+  border-color: #FDE68A;
+}
+
+.cloud-sync-status-card.error {
+  background: #FEF2F2;
+  border-color: #FCA5A5;
+}
+
+.cloud-sync-explain {
+  color: var(--text-2);
+  font-size: 12px;
+  line-height: 1.55;
+  margin-bottom: 14px;
+}
+
+.cloud-sync-explain p + p {
+  margin-top: 8px;
+}
+
+.cloud-warning {
+  padding: 11px 12px;
+  border-radius: var(--radius-sm);
+  background: #FFFBEB;
+  border: 1px solid #FDE68A;
+  color: #92400E;
+}
+
+.cloud-google-btn {
+  width: 100%;
+  min-height: 44px;
+}
+
+.cloud-sync-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.cloud-sync-actions > button {
+  flex: 1 1 150px;
+}
+
+@media (max-width: 760px) {
+  .cloud-sync-btn {
+    width: 100%;
+  }
+}

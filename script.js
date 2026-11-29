@@ -21,14 +21,42 @@ let externalCalendarState = { loading: false, loaded: false, error: '', source: 
 const TIMEEDIT_URL = "https://cloud.timeedit.net/be_vub/web/public/ri626Q99Y29Z2XQ526868926y9Z293022X299X6Q229225426X9X2261623Z2X2672w12QQ22X6690X9u5n663Zu.ics";
 const TIMEEDIT_COLOR = '#7C3AED';
 
+// ── CLOUD SYNC / SUPABASE ────────────────────────────────────
+const SUPABASE_URL = 'https://wjjtbnvushxjlqdkqbls.supabase.co';
+const SUPABASE_PUBLISHABLE_KEY = 'sb_publishable_3KhrPLXEBo2WdbzpRmQ80w_-XxO6cfZ';
+let cloudClient = null;
+let cloudUser = null;
+let cloudStatus = 'signed-out';
+let cloudLastSyncAt = null;
+let cloudSaveTimer = null;
+let cloudApplyingRemote = false;
+let cloudInitialSyncDone = false;
+let cloudRealtimeChannel = null;
+
+
 // ── INIT ─────────────────────────────────────────────────────
 async function init() {
   loadData();
-  if (!appData.classes || appData.classes.length === 0) initDefaultClasses();
-  if (!appData.events)       appData.events = [];
-  if (!appData.availability) appData.availability = [];
-  if (!appData.weekTasks)    appData.weekTasks = [];
-  if (!appData.confidence || Array.isArray(appData.confidence)) appData.confidence = {};
+  normalizeAppDataShape();
+  renderAll();
+  await initCloudSync();
+  await loadExternalCalendars();
+  renderAll();
+  renderCloudSyncUi();
+  if ('serviceWorker' in navigator) {
+    navigator.serviceWorker.register('./sw.js').catch(() => {});
+  }
+}
+
+function normalizeAppDataShape() {
+  if (!appData || typeof appData !== 'object' || Array.isArray(appData)) {
+    appData = {};
+  }
+  if (!Array.isArray(appData.classes) || appData.classes.length === 0) initDefaultClasses();
+  if (!Array.isArray(appData.events))       appData.events = [];
+  if (!Array.isArray(appData.availability)) appData.availability = [];
+  if (!Array.isArray(appData.weekTasks))    appData.weekTasks = [];
+  if (!appData.confidence || typeof appData.confidence !== 'object' || Array.isArray(appData.confidence)) appData.confidence = {};
   if (!Array.isArray(appData.confidenceSubjects)) {
     appData.confidenceSubjects = appData.classes.map(c => ({
       id: c.id,
@@ -40,12 +68,6 @@ async function init() {
     saveData();
   }
   if (!Array.isArray(appData.hiddenExternalUids)) appData.hiddenExternalUids = [];
-  renderAll();
-  await loadExternalCalendars();
-  renderAll();
-  if ('serviceWorker' in navigator) {
-    navigator.serviceWorker.register('./sw.js').catch(() => {});
-  }
 }
 
 function initDefaultClasses() {
@@ -70,8 +92,415 @@ function loadData() {
 }
 
 function saveData() {
-  try { localStorage.setItem('studieAgenda_v2', JSON.stringify(appData)); }
-  catch(e) { console.error(e); }
+  try {
+    localStorage.setItem('studieAgenda_v2', JSON.stringify(appData));
+    if (!cloudApplyingRemote) {
+      localStorage.setItem('studieAgenda_local_changed_at', new Date().toISOString());
+    }
+  } catch(e) {
+    console.error(e);
+  }
+
+  if (!cloudApplyingRemote && cloudUser && cloudInitialSyncDone) {
+    scheduleCloudSave();
+  }
+}
+
+// ── CLOUD SYNC ────────────────────────────────────────────────
+function canonicalizeCalendarValue(value) {
+  if (Array.isArray(value)) return value.map(canonicalizeCalendarValue);
+  if (value && typeof value === 'object') {
+    return Object.keys(value).sort().reduce((out, key) => {
+      out[key] = canonicalizeCalendarValue(value[key]);
+      return out;
+    }, {});
+  }
+  return value;
+}
+
+function calendarFingerprint(data) {
+  try { return JSON.stringify(canonicalizeCalendarValue(data || {})); }
+  catch (_) { return ''; }
+}
+
+function calendarDataIsMeaningful(data) {
+  if (!data || typeof data !== 'object') return false;
+
+  if ((data.events || []).length) return true;
+  if ((data.availability || []).length) return true;
+  if ((data.weekTasks || []).length) return true;
+  if ((data.hiddenExternalUids || []).length) return true;
+
+  const confidence = data.confidence || {};
+  if (Object.keys(confidence).some(key => {
+    const item = confidence[key];
+    return item && ((item.parts || []).length || String(item.note || '').trim());
+  })) return true;
+
+  const defaultNames = new Set(['Wiskunde','Fysica','Programmeren','Familie','Persoonlijk','Werk']);
+  const classes = Array.isArray(data.classes) ? data.classes : [];
+  if (classes.length !== 6) return classes.length > 0;
+  return classes.some(c => !defaultNames.has(c.name));
+}
+
+function cloudStatusLabel() {
+  if (!cloudUser) return 'Niet ingelogd';
+  if (cloudStatus === 'syncing') return 'Synchroniseren…';
+  if (cloudStatus === 'waiting-source') return 'Cloud nog leeg';
+  if (cloudStatus === 'error') return 'Syncfout';
+  return 'Gesynchroniseerd';
+}
+
+function renderCloudSyncUi() {
+  const topBtn = document.getElementById('cloud-sync-btn');
+  const statusCard = document.getElementById('cloud-sync-status-card');
+  const content = document.getElementById('cloud-sync-content');
+
+  if (topBtn) {
+    if (!cloudUser) topBtn.textContent = '☁ Cloud sync';
+    else if (cloudStatus === 'syncing') topBtn.textContent = '☁ Synchroniseren…';
+    else if (cloudStatus === 'waiting-source') topBtn.textContent = '☁ Cloud leeg';
+    else if (cloudStatus === 'error') topBtn.textContent = '⚠ Cloud sync';
+    else topBtn.textContent = '☁ Gesynchroniseerd';
+    topBtn.classList.toggle('cloud-ok', Boolean(cloudUser && cloudStatus === 'synced'));
+    topBtn.classList.toggle('cloud-error', cloudStatus === 'error');
+  }
+
+  if (!statusCard || !content) return;
+
+  if (!cloudUser) {
+    statusCard.className = 'cloud-sync-status-card signed-out';
+    statusCard.innerHTML = '<strong>Niet ingelogd</strong><span>Je agenda staat nu alleen op dit toestel.</span>';
+    content.innerHTML = `
+      <div class="cloud-sync-explain">
+        <p>Log in met dezelfde Google-account op je ASUS, nieuwe pc en gsm. Daarna gebruiken alle toestellen dezelfde cloudagenda.</p>
+        <p><strong>Eerste keer:</strong> log eerst in op het toestel waar je huidige agenda al volledig staat. Die agenda wordt dan automatisch de eerste cloudkopie.</p>
+      </div>
+      <button class="btn-primary cloud-google-btn" onclick="signInCloudWithGoogle()">G&nbsp; Inloggen met Google</button>
+    `;
+    return;
+  }
+
+  const last = cloudLastSyncAt
+    ? new Date(cloudLastSyncAt).toLocaleString('nl-BE', { day:'2-digit', month:'2-digit', hour:'2-digit', minute:'2-digit' })
+    : 'nog niet';
+
+  const waiting = cloudStatus === 'waiting-source';
+  statusCard.className = 'cloud-sync-status-card ' + (cloudStatus === 'error' ? 'error' : waiting ? 'waiting' : 'signed-in');
+  statusCard.innerHTML = `
+    <strong>${escapeHtml(cloudStatusLabel())}</strong>
+    <span>${escapeHtml(cloudUser.email || 'Google-account')} · laatste sync: ${escapeHtml(last)}</span>
+  `;
+
+  content.innerHTML = waiting
+    ? `<div class="cloud-sync-explain cloud-warning">
+        <p><strong>Er staat nog geen agenda in de cloud.</strong></p>
+        <p>Open deze site op je ASUS TUF (waar je huidige agenda staat), log daar met dezelfde Google-account in en laat die één keer synchroniseren. Herlaad daarna deze pc.</p>
+        <p>Als je juist op dit toestel een echte agenda hebt staan, kun je ze hieronder handmatig als cloudkopie opslaan.</p>
+       </div>
+       <div class="cloud-sync-actions">
+         <button class="btn-primary" onclick="syncCloudNow(true)">Deze agenda naar cloud sturen</button>
+         <button class="btn-outline" onclick="signOutCloud()">Uitloggen</button>
+       </div>`
+    : `<div class="cloud-sync-explain">
+        <p>Wijzigingen aan taken, weekchecklists, confidence, klassen en verborgen TimeEdit-lessen worden automatisch opgeslagen.</p>
+        <p>Andere ingelogde toestellen krijgen dezelfde agenda via realtime sync.</p>
+       </div>
+       <div class="cloud-sync-actions">
+         <button class="btn-primary" onclick="syncCloudNow()">Nu synchroniseren</button>
+         <button class="btn-outline" onclick="signOutCloud()">Uitloggen</button>
+       </div>`;
+}
+
+function openCloudSyncModal() {
+  renderCloudSyncUi();
+  document.getElementById('cloud-sync-modal').style.display = 'flex';
+}
+
+function closeCloudSyncModal() {
+  document.getElementById('cloud-sync-modal').style.display = 'none';
+}
+
+async function signInCloudWithGoogle() {
+  if (!cloudClient) return;
+  cloudStatus = 'syncing';
+  renderCloudSyncUi();
+
+  const redirectTo = window.location.origin + window.location.pathname;
+  const { error } = await cloudClient.auth.signInWithOAuth({
+    provider: 'google',
+    options: { redirectTo }
+  });
+
+  if (error) {
+    console.error(error);
+    cloudStatus = 'error';
+    renderCloudSyncUi();
+    alert('Google-login kon niet gestart worden: ' + error.message);
+  }
+}
+
+async function signOutCloud() {
+  if (!cloudClient) return;
+  await cloudClient.auth.signOut();
+  cleanupCloudRealtime();
+  cloudUser = null;
+  cloudStatus = 'signed-out';
+  cloudInitialSyncDone = false;
+  renderCloudSyncUi();
+}
+
+function cleanupCloudRealtime() {
+  if (cloudClient && cloudRealtimeChannel) {
+    cloudClient.removeChannel(cloudRealtimeChannel);
+  }
+  cloudRealtimeChannel = null;
+}
+
+function scheduleCloudSave() {
+  if (!cloudUser || !cloudInitialSyncDone || cloudApplyingRemote) return;
+  clearTimeout(cloudSaveTimer);
+  cloudSaveTimer = setTimeout(() => pushCloudData(), 700);
+}
+
+async function fetchCloudRow() {
+  if (!cloudClient || !cloudUser) return { row:null, error:null };
+  const { data, error } = await cloudClient
+    .from('calendar_sync')
+    .select('data,updated_at')
+    .eq('user_id', cloudUser.id)
+    .maybeSingle();
+  return { row:data || null, error };
+}
+
+async function pushCloudData(force = false) {
+  if (!cloudClient || !cloudUser) return false;
+  if (!force && (!cloudInitialSyncDone || cloudApplyingRemote)) return false;
+
+  cloudStatus = 'syncing';
+  renderCloudSyncUi();
+
+  const stamp = new Date().toISOString();
+  const payload = {
+    user_id: cloudUser.id,
+    data: appData,
+    updated_at: stamp
+  };
+
+  const { data, error } = await cloudClient
+    .from('calendar_sync')
+    .upsert(payload, { onConflict:'user_id' })
+    .select('updated_at')
+    .single();
+
+  if (error) {
+    console.error('Cloud save failed', error);
+    cloudStatus = 'error';
+    renderCloudSyncUi();
+    return false;
+  }
+
+  cloudLastSyncAt = data?.updated_at || stamp;
+  cloudStatus = 'synced';
+  cloudInitialSyncDone = true;
+  localStorage.setItem('studieAgenda_cloud_user_id', cloudUser.id);
+  localStorage.setItem('studieAgenda_cloud_synced_at', cloudLastSyncAt);
+  renderCloudSyncUi();
+  return true;
+}
+
+function applyCloudData(data, updatedAt) {
+  if (!data || typeof data !== 'object') return;
+
+  cloudApplyingRemote = true;
+  try {
+    appData = JSON.parse(JSON.stringify(data));
+    normalizeAppDataShape();
+    localStorage.setItem('studieAgenda_v2', JSON.stringify(appData));
+    cloudLastSyncAt = updatedAt || new Date().toISOString();
+    localStorage.setItem('studieAgenda_cloud_synced_at', cloudLastSyncAt);
+    localStorage.setItem('studieAgenda_cloud_user_id', cloudUser?.id || '');
+  } finally {
+    cloudApplyingRemote = false;
+  }
+
+  cloudStatus = 'synced';
+  cloudInitialSyncDone = true;
+  renderAll();
+  renderCloudSyncUi();
+}
+
+function subscribeCloudRealtime() {
+  cleanupCloudRealtime();
+  if (!cloudClient || !cloudUser) return;
+
+  cloudRealtimeChannel = cloudClient
+    .channel('calendar-sync-' + cloudUser.id)
+    .on(
+      'postgres_changes',
+      {
+        event: '*',
+        schema: 'public',
+        table: 'calendar_sync',
+        filter: 'user_id=eq.' + cloudUser.id
+      },
+      payload => {
+        const row = payload?.new;
+        if (!row?.data) return;
+
+        if (calendarFingerprint(row.data) === calendarFingerprint(appData)) {
+          cloudLastSyncAt = row.updated_at || cloudLastSyncAt;
+          cloudStatus = 'synced';
+          renderCloudSyncUi();
+          return;
+        }
+
+        applyCloudData(row.data, row.updated_at);
+      }
+    )
+    .subscribe();
+}
+
+async function initializeCloudForSession(session) {
+  if (!session?.user) {
+    cloudUser = null;
+    cloudStatus = 'signed-out';
+    cloudInitialSyncDone = false;
+    cleanupCloudRealtime();
+    renderCloudSyncUi();
+    return;
+  }
+
+  if (cloudUser?.id === session.user.id && cloudInitialSyncDone) {
+    cloudUser = session.user;
+    renderCloudSyncUi();
+    return;
+  }
+
+  cloudUser = session.user;
+  cloudStatus = 'syncing';
+  cloudInitialSyncDone = false;
+  renderCloudSyncUi();
+
+  const { row, error } = await fetchCloudRow();
+  if (error) {
+    console.error('Cloud load failed', error);
+    cloudStatus = 'error';
+    renderCloudSyncUi();
+    return;
+  }
+
+  const localMeaningful = calendarDataIsMeaningful(appData);
+
+  if (!row) {
+    if (localMeaningful) {
+      cloudInitialSyncDone = true;
+      await pushCloudData(true);
+    } else {
+      cloudInitialSyncDone = true;
+      cloudStatus = 'waiting-source';
+      localStorage.setItem('studieAgenda_cloud_user_id', cloudUser.id);
+      renderCloudSyncUi();
+    }
+    subscribeCloudRealtime();
+    return;
+  }
+
+  const cloudMeaningful = calendarDataIsMeaningful(row.data);
+  const knownUserId = localStorage.getItem('studieAgenda_cloud_user_id');
+
+  if (!cloudMeaningful && localMeaningful) {
+    cloudInitialSyncDone = true;
+    await pushCloudData(true);
+  } else if (!localMeaningful || knownUserId === cloudUser.id) {
+    applyCloudData(row.data, row.updated_at);
+  } else if (calendarFingerprint(row.data) === calendarFingerprint(appData)) {
+    cloudLastSyncAt = row.updated_at;
+    cloudStatus = 'synced';
+    cloudInitialSyncDone = true;
+    localStorage.setItem('studieAgenda_cloud_user_id', cloudUser.id);
+    renderCloudSyncUi();
+  } else {
+    const useCloud = confirm(
+      'Deze browser bevat lokale agendadata en er staat ook al een cloudagenda.\n\n' +
+      'OK = de cloudagenda op dit toestel laden.\n' +
+      'Annuleren = de lokale agenda van dit toestel naar de cloud sturen.'
+    );
+
+    cloudInitialSyncDone = true;
+    if (useCloud) applyCloudData(row.data, row.updated_at);
+    else await pushCloudData(true);
+  }
+
+  subscribeCloudRealtime();
+}
+
+async function syncCloudNow(forceLocal = false) {
+  if (!cloudClient || !cloudUser) {
+    openCloudSyncModal();
+    return;
+  }
+
+  if (forceLocal) {
+    if (!calendarDataIsMeaningful(appData)) {
+      alert('Deze browser bevat nog geen echte agendadata om te uploaden.');
+      return;
+    }
+    cloudInitialSyncDone = true;
+    await pushCloudData(true);
+    return;
+  }
+
+  const { row, error } = await fetchCloudRow();
+  if (error) {
+    cloudStatus = 'error';
+    renderCloudSyncUi();
+    return;
+  }
+
+  if (row) {
+    applyCloudData(row.data, row.updated_at);
+  } else if (calendarDataIsMeaningful(appData)) {
+    cloudInitialSyncDone = true;
+    await pushCloudData(true);
+  } else {
+    cloudStatus = 'waiting-source';
+    cloudInitialSyncDone = true;
+    renderCloudSyncUi();
+  }
+}
+
+async function initCloudSync() {
+  if (!window.supabase?.createClient) {
+    cloudStatus = 'error';
+    renderCloudSyncUi();
+    console.error('Supabase client library kon niet geladen worden.');
+    return;
+  }
+
+  cloudClient = window.supabase.createClient(
+    SUPABASE_URL,
+    SUPABASE_PUBLISHABLE_KEY,
+    {
+      auth: {
+        persistSession: true,
+        autoRefreshToken: true,
+        detectSessionInUrl: true
+      }
+    }
+  );
+
+  const { data, error } = await cloudClient.auth.getSession();
+  if (error) console.error('Session load failed', error);
+  await initializeCloudForSession(data?.session || null);
+
+  cloudClient.auth.onAuthStateChange((event, session) => {
+    if (event === 'TOKEN_REFRESHED') {
+      cloudUser = session?.user || cloudUser;
+      return;
+    }
+    setTimeout(() => initializeCloudForSession(session), 0);
+  });
 }
 
 // ── UTILS ────────────────────────────────────────────────────
