@@ -795,7 +795,14 @@ function parseICS(text) {
     const lines = body.split(/\r?\n/);
     const props = {};
     lines.forEach(line => {
-      const colon = line.indexOf(':');
+      // TimeEdit's CN="course: Vaknaam" bevat een dubbele punt in quotes.
+      // Gebruik de eerste dubbele punt buiten de aanhalingstekens.
+      let colon = -1;
+      let inQuotes = false;
+      for (let i = 0; i < line.length; i++) {
+        if (line[i] === '"') inQuotes = !inQuotes;
+        if (line[i] === ':' && !inQuotes) { colon = i; break; }
+      }
       if (colon < 0) return;
       const left = line.slice(0, colon);
       const key = left.split(';')[0].toUpperCase();
