@@ -2929,15 +2929,18 @@ function renderStudyHoursNext() {
 }
 
 function _buildStudyHoursWidget(weekOffset, _id) {
-  const now  = new Date();
-  const dow  = now.getDay();
-  const diff = dow === 0 ? -6 : 1 - dow;
-  const wkS  = new Date(now); wkS.setDate(now.getDate() + diff + weekOffset * 7); wkS.setHours(0,0,0,0);
-  const wkE  = new Date(wkS.getTime() + 7*864e5);
+  const now = new Date();
+  const wkS = getMonday(now);
+  wkS.setDate(wkS.getDate() + weekOffset * 7);
+  const wkE = new Date(wkS);
+  wkE.setDate(wkE.getDate() + 7);
 
-  const map  = {};
+  const map = {};
+  const timeEditBuckets = {};
+
+  // Eigen studieblokken, taken en zelf toegevoegde lessen.
   appData.events.forEach(e => {
-    if (!e.classId) return;
+    if (!e.classId || isExcludedFromStudyStats(e)) return;
     if (!['Studieblok','Les','Taak'].includes(e.type)) return;
     const s = new Date(e.start);
     if (s < wkS || s >= wkE) return;
@@ -2946,13 +2949,11 @@ function _buildStudyHoursWidget(weekOffset, _id) {
       ? Math.max(0, (new Date(e.end) - s) / 3600e3)
       : Math.max(0, Number(e.plannedHours || 0));
 
-    if (h <= 0) return;
+    if (!Number.isFinite(h) || h <= 0) return;
     map[e.classId] = (map[e.classId] || 0) + h;
   });
 
-  // Weekchecklist-taken tellen ook mee in de studiebalken.
-  // Hiervoor gebruiken we de geplande uren, ook als de taak nog niet
-  // op een exact tijdstip in de kalender werd gezet.
+  // Weekchecklist-taken, ook als ze niet op een exact uur ingepland zijn.
   const weekKey = toInputDate(wkS);
   appData.weekTasks.forEach(t => {
     if (!t.classId || isExcludedFromStudyStats(t)) return;
@@ -2962,28 +2963,56 @@ function _buildStudyHoursWidget(weekOffset, _id) {
       new Date(t.scheduledStart) >= wkS &&
       new Date(t.scheduledStart) < wkE
     );
-
-    // Een taak hoort bij deze balk als de gekozen checklist-week klopt
-    // OF als de ingeplande kalenderdatum in deze week valt.
-    const belongsToWeek = t.weekStart === weekKey || scheduledInWeek;
-
-    if (!belongsToWeek) return;
+    if (t.weekStart !== weekKey && !scheduledInWeek) return;
 
     const h = Math.max(0, Number(t.plannedHours || 0));
-    if (h <= 0) return;
+    if (!Number.isFinite(h) || h <= 0) return;
     map[t.classId] = (map[t.classId] || 0) + h;
   });
 
-  const entries = Object.entries(map).sort((a,b) => b[1]-a[1]);
+  // Voeg zichtbare TimeEdit-lessen toe. Het course-veld bepaalt het vak.
+  // Een TimeEdit-event telt maar één keer, ook bij meerdere course-namen.
+  if (isTimeEditEnabled()) {
+    const hiddenUids = new Set(appData.hiddenExternalUids || []);
+    const countedUids = new Set();
+
+    externalEvents.forEach(ev => {
+      if (!ev?.start || !ev?.end || hiddenUids.has(ev.uid)) return;
+      const uid = ev.uid || ev.id;
+      if (countedUids.has(uid)) return;
+
+      const s = new Date(ev.start).getTime();
+      const e = new Date(ev.end).getTime();
+      if (!Number.isFinite(s) || !Number.isFinite(e) || e <= s) return;
+
+      // Ook een les die over de weekgrens loopt, telt in de juiste week mee.
+      const durationH = (Math.min(e, wkE.getTime()) - Math.max(s, wkS.getTime())) / 3600e3;
+      if (durationH <= 0) return;
+
+      const bucket = resolveTimeEditStudyBucket(ev);
+      if (!bucket?.key || isExcludedFromStudyStats(bucket)) return;
+      // Onbekende events zonder course-info worden niet als studievak gegokt.
+      if (!bucket.classId && !(ev.courseNames || []).length) return;
+
+      countedUids.add(uid);
+      timeEditBuckets[bucket.key] = { name: bucket.name, color: bucket.color };
+      map[bucket.key] = (map[bucket.key] || 0) + durationH;
+    });
+  }
+
+  const entries = Object.entries(map)
+    .filter(([key, h]) => h > 0 && (classById(key) || timeEditBuckets[key]))
+    .sort((a,b) => b[1] - a[1]);
+
   if (entries.length === 0) return `<div class="widget-empty">Geen studieuren gepland</div>`;
-  const maxH = Math.max(...entries.map(e=>e[1]));
-  return entries.map(([cid, h]) => {
-    const cls = classById(cid);
-    if (!cls) return '';
-    const pct = (h/maxH)*100;
-    const lbl = h%1===0 ? `${h}u` : `${h.toFixed(1)}u`;
+  const maxH = Math.max(...entries.map(e => e[1]));
+
+  return entries.map(([key, h]) => {
+    const cls = classById(key) || timeEditBuckets[key];
+    const pct = (h / maxH) * 100;
+    const lbl = h % 1 === 0 ? `${h}u` : `${h.toFixed(1)}u`;
     return `<div class="study-bar">
-      <div class="study-bar-labels"><span>${cls.name}</span><span>${lbl}</span></div>
+      <div class="study-bar-labels"><span>${escapeHtml(cls.name)}</span><span>${lbl}</span></div>
       <div class="study-bar-track"><div class="study-bar-fill" style="width:${pct}%;background:${cls.color}"></div></div>
     </div>`;
   }).join('');
