@@ -3062,7 +3062,7 @@ function timeEditCourseMatchScore(courseName, className) {
   const families = [
     { hit: course.includes('bachelorproef'), cls: c => c.includes('bachelorproef') },
     { hit: course.includes('business management'), cls: c => c.includes('business management') || c.includes('business managment') },
-    { hit: course.includes('pneumatiek'), cls: c => c.includes('pneumatiek') },
+    { hit: course.includes('pneuma') || course.includes('hydraulica'), cls: c => c.includes('pneuma') || c.includes('hydraulica') || c.includes('hydrolica') },
     { hit: course.includes('energieconversie'), cls: c => c.includes('energieconversie') },
     { hit: course.includes('aerodynamica'), cls: c => c.includes('aerodynamica') },
     { hit: course.includes('sterkteleer'), cls: c => c.includes('sterkteleer') },
@@ -3091,9 +3091,17 @@ function cleanTimeEditCourseName(name) {
 }
 
 function resolveTimeEditStudyBucket(ev) {
-  const courses = Array.isArray(ev.courseNames) && ev.courseNames.length
-    ? ev.courseNames
-    : [String(ev.title || '').replace(/^student group:\s*/i, '')];
+  // TimeEdit toont bij de werkcolleges soms alleen de groepscode in de titel.
+  // 1018375BNR (ook _WP01/_WP02) hoort bij Pneumatiek en Hydraulica.
+  const title = String(ev.title || '');
+  const knownCourse = /\b1018375BNR(?:_WP\d+)?\b/i.test(title)
+    ? 'Pneumatiek en Hydraulica'
+    : null;
+  const courses = [
+    ...(knownCourse ? [knownCourse] : []),
+    ...(Array.isArray(ev.courseNames) ? ev.courseNames : [])
+  ];
+  if (!courses.length) courses.push(title.replace(/^student group:\s*/i, ''));
 
   let best = null;
   courses.forEach(course => {
