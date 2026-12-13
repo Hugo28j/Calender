@@ -1,5 +1,5 @@
-const CACHE = 'agenda-shell-v20';
-const SHELL = ['./', './index.html', './style.css', './script.js', './manifest.webmanifest'];
+const CACHE = 'agenda-shell-v21';
+const SHELL = ['./', './index.html', './style.css', './study-history.css', './script.js', './study-history.js', './manifest.webmanifest'];
 self.addEventListener('install', event => {
   event.waitUntil(caches.open(CACHE).then(cache => cache.addAll(SHELL)));
   self.skipWaiting();
@@ -18,7 +18,7 @@ self.addEventListener('fetch', event => {
   // Load freshly deployed app code when online, retain cached offline fallback.
   const path = url.pathname;
   const isAppFile = path.endsWith('/index.html') || path.endsWith('/script.js')
-    || path.endsWith('/style.css') || path.endsWith('/manifest.webmanifest')
+    || path.endsWith('/style.css') || path.endsWith('/study-history.css') || path.endsWith('/study-history.js') || path.endsWith('/manifest.webmanifest')
     || path.endsWith('/Calender/') || path === '/';
   if (isAppFile) {
     event.respondWith(fetch(event.request).then(response => {
